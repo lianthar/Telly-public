@@ -8,7 +8,8 @@ final class ContentProvider: TVTopShelfContentProvider {
     private var cacheURL: URL { FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("live-shelf.json") }
     override func loadTopShelfContent(completionHandler: @escaping (TVTopShelfContent?) -> Void) {
         // Until the app has been opened there are no programmes to show, so the live channels stand in.
-        if TellyShared.shelfProgrammes, let cards = programmes(TellyShared.shelfEntries) { completionHandler(cards); return }
+        let entries = TellyShared.shelfEntries
+        if TellyShared.shelfProgrammes, let cards = entries.first?.shape == .screen ? carousel(entries) : programmes(entries) { completionHandler(cards); return }
         Task { @MainActor in
             let saved = (try? Data(contentsOf: cacheURL)).flatMap { try? JSONDecoder().decode(Snapshot.self, from: $0) }
             if let saved, !saved.channels.isEmpty, saved.channels.contains(where: { $0.id.hasPrefix("c4:") }) && saved.channels.contains(where: { $0.id.hasPrefix("c5:") }), Date().timeIntervalSince(saved.date) < 600 {
@@ -70,15 +71,34 @@ final class ContentProvider: TVTopShelfContentProvider {
             completionHandler(content(channels))
         }
     }
-    /// Posters under a heading for each part, in the order chosen in Settings.
-    private func programmes(_ entries: [ShelfEntry]) -> TVTopShelfSectionedContent? {
-        var rows = [String]()
-        for entry in entries where !rows.contains(entry.row) { rows.append(entry.row) }
-        let sections = rows.compactMap { row -> TVTopShelfItemCollection<TVTopShelfSectionedItem>? in
-            let items = entries.filter { $0.row == row }.compactMap { entry -> TVTopShelfSectionedItem? in
+    /// The full-screen layout, adapted from NuvioTVOS (GPL-3.0), December 2026; see NOTICE.md: why the programme is
+    /// here, its details, and one Play button.
+    private func carousel(_ entries: [ShelfEntry]) -> TVTopShelfContent? {
+        let items = entries.compactMap { entry -> TVTopShelfCarouselItem? in
+            guard let link = entry.link else { return nil }
+            let item = TVTopShelfCarouselItem(identifier: entry.row + ":" + entry.id)
+            item.title = entry.title
+            item.contextTitle = [entry.row, entry.label].compactMap { $0 }.joined(separator: "  ·  ")
+            item.summary = entry.summary; item.genre = entry.genre; item.creationDate = entry.date
+            if let minutes = entry.minutes { item.duration = TimeInterval(minutes * 60) }
+            var options: TVTopShelfCarouselItem.MediaOptions = []
+            if entry.uhd == true { options.insert(.videoResolution4K) }
+            if entry.hdr == true { options.insert(.videoColorSpaceHDR) }
+            item.mediaOptions = options
+            let image = TellyShared.poster(entry.poster) ?? entry.image
+            item.setImageURL(image, for: .screenScale1x); item.setImageURL(image, for: .screenScale2x)
+            item.playAction = TVTopShelfAction(url: link)
+            return item
+        }
+        return items.isEmpty ? nil : TVTopShelfCarouselContent(style: .details, items: items)
+    }
+    /// Cards under a heading for each part, in the order chosen in Settings.
+    private func programmes(_ entries: [ShelfEntry]) -> TVTopShelfContent? {
+        let sections = ShelfEntry.sections(entries).compactMap { row, entries -> TVTopShelfItemCollection<TVTopShelfSectionedItem>? in
+            let items = entries.compactMap { entry -> TVTopShelfSectionedItem? in
                 guard let link = entry.link else { return nil }
-                let item = TVTopShelfSectionedItem(identifier: row + ":" + entry.id)
-                item.title = entry.title; item.imageShape = .poster
+                let item = TVTopShelfSectionedItem(identifier: entry.row + ":" + entry.id)
+                item.title = entry.title; item.imageShape = entry.shape == .wide ? .hdtv : .poster
                 if let progress = entry.progress { item.playbackProgress = progress }
                 item.displayAction = TVTopShelfAction(url: link); item.playAction = TVTopShelfAction(url: link)
                 let image = TellyShared.poster(entry.poster) ?? entry.image

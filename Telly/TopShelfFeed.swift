@@ -17,7 +17,29 @@ enum ShelfPart: String, Codable, CaseIterable {
     }
 }
 
-/// Settings › Apple TV Home Screen: which programmes appear. Only the app needs these, so they stay out of the App Group.
+/// How the cards are laid out. The styles follow NuvioTVOS's.
+enum ShelfStyle: String, Codable, CaseIterable {
+    case posters, big, wide, full
+    var title: String {
+        switch self {
+        case .posters: return "Posters"
+        case .big: return "Big card, then posters"
+        case .wide: return "Wide cards"
+        case .full: return "Full screen"
+        }
+    }
+    /// The shape of the card at a place in the row.
+    func shape(at index: Int) -> ShelfShape {
+        switch self {
+        case .posters: return .poster
+        case .big: return index == 0 ? .wide : .poster
+        case .wide: return .wide
+        case .full: return .screen
+        }
+    }
+}
+
+/// Settings › ATV Top Shelf: which programmes appear, and how. Only the app needs these, so they stay out of the App Group.
 struct ShelfChoices: Codable, Equatable {
     static let broadcasters: [ContentProvider] = [.bbc, .itv, .channel4, .channel5, .u]
     static let limits = [5, 10, 15, 20, 25]
@@ -27,6 +49,9 @@ struct ShelfChoices: Codable, Equatable {
     /// Broadcasters left out of Featured.
     var excluded: Set<String> = []
     var limit = 15
+    var style = ShelfStyle.posters
+    /// The episode and time left on Continue Watching's cards.
+    var labels = true
 
     static func load(_ defaults: UserDefaults = .standard) -> ShelfChoices {
         defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(ShelfChoices.self, from: $0) } ?? ShelfChoices()
@@ -77,10 +102,70 @@ struct ShelfChoices: Codable, Equatable {
     }
 }
 
+extension ShelfChoices {
+    /// Choices saved by an earlier version lack the newer ones, and must not be lost for it.
+    init(from decoder: Decoder) throws {
+        let saved = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        order = try saved.decodeIfPresent([ShelfPart].self, forKey: .order) ?? order
+        off = try saved.decodeIfPresent(Set<ShelfPart>.self, forKey: .off) ?? off
+        excluded = try saved.decodeIfPresent(Set<String>.self, forKey: .excluded) ?? excluded
+        limit = try saved.decodeIfPresent(Int.self, forKey: .limit) ?? limit
+        style = try saved.decodeIfPresent(ShelfStyle.self, forKey: .style) ?? style
+        labels = try saved.decodeIfPresent(Bool.self, forKey: .labels) ?? labels
+    }
+}
+
+/// What a card says about the episode it carries on with, in the short form that fits on it.
+enum ShelfLabel {
+    private static func number(_ text: String) -> String? {
+        guard let range = text.range(of: #"^\s*(series|season)\s+\d+\b"#, options: [.regularExpression, .caseInsensitive]) else { return nil }
+        return String(text[range].drop { !$0.isNumber })
+    }
+    /// "S2 · E5", or a daily programme's "25 Dec". Nil when the episode has only a name, which would not fit.
+    static func episode(_ episode: CatalogueEpisode) -> String? {
+        let badge = EpisodeLabel(episode).badge.map { badge -> String in
+            if badge.hasPrefix("Episode ") { return "E" + badge.dropFirst(8) }
+            // "Fri, 25 Dec 2026" and "25 Dec 2026"
+            return badge.replacingOccurrences(of: #"^[A-Za-z]{3},? (?=\d)| \d{4}$"#, with: "", options: .regularExpression)
+        }
+        guard let badge else { return nil }
+        // A date says enough without the series.
+        let series = badge.first?.isNumber == true ? nil : number(episode.seriesTitle) ?? number(episode.subtitle)
+        return [series.map { "S" + $0 }, badge].compactMap { $0 }.joined(separator: " · ")
+    }
+    static func left(_ minutes: Int) -> String {
+        minutes < 60 ? "\(minutes)m left" : minutes % 60 == 0 ? "\(minutes / 60)h left" : "\(minutes / 60)h \(minutes % 60)m left"
+    }
+    static func text(_ record: WatchRecord) -> String? {
+        guard let episode = record.completed ? record.nextEpisode : record.episode else { return nil }
+        // A film has no episode, so it says when it was made.
+        let what = record.show?.singleEpisode == true ? (record.show?.productionYear ?? episode.programme.productionYear).map(String.init) : self.episode(episode)
+        return [what, record.completed ? "Up next" : left(record.remainingMinutes)].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
 /// The picture for a programme's card: the broadcaster's own poster, or else a 2:3 cut of a wide picture.
 enum ShelfPoster {
     /// What a card's poster can be found from.
-    struct Card { let id: String, show: CatalogueShow?, plain: URL? }
+    struct Card {
+        let id: String, show: CatalogueShow?, plain: URL?
+        var shape = ShelfShape.poster
+        /// It is about an episode, so that episode's own picture suits a wide card best.
+        var resumes = false
+        /// What to write on it.
+        var label: String? = nil
+        /// One programme can need two shapes, after a change of style.
+        var key: String { shape == .poster ? id : shape.rawValue + ":" + id }
+    }
+    /// Pictures for a wide card or the whole screen, best first. A wide card has no other room for the title, so a
+    /// picture with it is welcome there; the full-screen layout writes the title itself.
+    static func wide(_ card: Card) -> [URL] {
+        let bbc = card.plain?.host == "ichef.bbci.co.uk", stillFirst = card.resumes || (bbc && card.shape == .screen)
+        let pictures = (stillFirst ? [card.plain, card.show?.image] : [card.show?.image, card.plain]).compactMap { $0 }
+        // Each at full size, then at a size the broadcaster is sure to have.
+        return pictures.flatMap { [ArtworkSize.screen($0), ArtworkSize.card($0)] }
+    }
     /// The broadcaster's 2:3 poster, when its address is known without asking. Channel 4's are square.
     static func proper(_ card: Card) -> URL? {
         switch ContentProvider.of(card.id) {
@@ -142,9 +227,9 @@ enum ShelfPoster {
     /// Called as the app is left, just before the home screen appears.
     static func publish(records: [WatchRecord], saved: [CatalogueShow], kids: Bool) {
         guard let defaults = TellyShared.defaults else { return }
-        let old = TellyShared.shelfEntries, oldShows = shows, posters = TellyShared.shelfPosters
-        let new = chosen(records: records, saved: saved, kids: kids).map { entry in
-            var entry = entry; entry.poster = posters[entry.id]?.file; return entry
+        let old = TellyShared.shelfEntries, oldShows = shows, pictures = TellyShared.shelfPosters
+        let new = chosen(records: records, saved: saved, kids: kids).map { entry, card -> ShelfEntry in
+            var entry = entry; entry.poster = pictures[card.key]?.file; return entry
         }
         guard new != old else { return }
         let known = Dictionary((saved + (kids ? [] : featured).map(\.show)).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -155,13 +240,11 @@ enum ShelfPoster {
         TellyShared.shelfEntries = new
         reload()
     }
-    private static func chosen(records: [WatchRecord], saved: [CatalogueShow], kids: Bool) -> [ShelfEntry] {
+    /// The cards that would be shown now, each with what is known about its picture.
+    static func chosen(records: [WatchRecord], saved: [CatalogueShow], kids: Bool, choices: ShelfChoices = .load()) -> [(entry: ShelfEntry, card: ShelfPoster.Card)] {
         let hidden = Set(TellyShared.hiddenNetworks)
-        return ShelfChoices.load().cards(watching: entries(records: records), saved: entries(saved: saved),
-                                         featured: entries(featured: kids ? [] : featured, hidden: hidden), hidden: hidden)
-    }
-    /// The cards that would be shown now, with what is known about their pictures.
-    static func posterCards(records: [WatchRecord], saved: [CatalogueShow], kids: Bool) -> [ShelfPoster.Card] {
+        let cards = choices.cards(watching: entries(records: records), saved: entries(saved: saved),
+                                  featured: entries(featured: kids ? [] : featured, hidden: hidden), hidden: hidden)
         var known = [String: ShelfPoster.Card]()
         func add(_ id: String, _ show: CatalogueShow?, _ plain: URL?) {
             // The same programme can be on two rows, and only one of them may know its poster.
@@ -171,7 +254,20 @@ enum ShelfPoster {
         for record in records { add(record.id, record.show, (record.target ?? record.episode.programme).image) }
         for show in saved { add(show.id, show, show.episodes.first?.programme.image) }
         for feature in kids ? [] : featured { add(feature.show.id, feature.show, feature.image) }
-        return chosen(records: records, saved: saved, kids: kids).compactMap { known[$0.id] }
+        return cards.enumerated().compactMap { index, entry -> (entry: ShelfEntry, card: ShelfPoster.Card)? in
+            guard var card = known[entry.id] else { return nil }
+            var entry = entry
+            let shape = choices.style.shape(at: index)
+            if !choices.labels { entry.label = nil }
+            card.shape = shape; card.resumes = entry.resumes; card.label = shape == .screen ? nil : entry.label
+            if shape != .poster {
+                entry.shape = shape
+                entry.image = ShelfPoster.wide(card).first ?? entry.image
+            }
+            // The home screen is only given what its layout shows.
+            if shape != .screen { entry.summary = nil; entry.genre = nil; entry.minutes = nil; entry.date = nil; entry.uhd = nil; entry.hdr = nil }
+            return (entry, card)
+        }
     }
     static func setProgrammes(_ on: Bool) { TellyShared.shelfProgrammes = on; reload() }
     private static func reload() {
@@ -192,20 +288,34 @@ enum ShelfPoster {
                   let image = ShelfPoster.picture(for: record.show, plain: episode.programme.image) else { return nil }
             return ShelfEntry(id: record.id, title: record.show?.title ?? episode.programme.showTitle ?? episode.programme.title,
                               row: ShelfPart.watching.title, image: image,
-                              progress: record.completed ? nil : record.fraction, resumes: true)
+                              progress: record.completed ? nil : record.fraction, resumes: true, label: ShelfLabel.text(record),
+                              summary: words(episode.programme.summary) ?? words(record.show?.summary), genre: genre(record.show?.categories ?? []),
+                              minutes: record.completed ? nil : Int(record.duration / 60),
+                              date: AirDate.date(episode.programme) ?? made(record.show?.productionYear ?? episode.programme.productionYear),
+                              uhd: episode.programme.uhdListed, hdr: episode.programme.hdrListed)
         }
     }
     static func entries(saved: [CatalogueShow]) -> [ShelfEntry] {
         saved.compactMap { show in
-            ShelfPoster.picture(for: show, plain: show.episodes.first?.programme.image).map { entry(show, .saved, image: $0) }
+            ShelfPoster.picture(for: show, plain: show.episodes.first?.programme.image).map { entry(show, .saved, show.summary, image: $0) }
         }
     }
     static func entries(featured: [HomeFeature], hidden: Set<String>) -> [ShelfEntry] {
         featured.filter { !hidden.contains($0.show.provider.rawValue) }.compactMap { feature in
-            ShelfPoster.picture(for: feature.show, plain: feature.image).map { entry(feature.show, .featured, image: $0) }
+            ShelfPoster.picture(for: feature.show, plain: feature.image).map { entry(feature.show, .featured, words(feature.synopsis) ?? feature.show.summary, image: $0) }
         }
     }
-    private static func entry(_ show: CatalogueShow, _ part: ShelfPart, image: URL) -> ShelfEntry {
-        ShelfEntry(id: show.id, title: show.title, row: part.title, image: image)
+    private static func entry(_ show: CatalogueShow, _ part: ShelfPart, _ summary: String, image: URL) -> ShelfEntry {
+        ShelfEntry(id: show.id, title: show.title, row: part.title, image: image, summary: words(summary), genre: genre(show.categories),
+                   date: made(show.productionYear), uhd: show.uhdListed, hdr: show.hdrListed)
+    }
+    private static func words(_ text: String?) -> String? { text.flatMap { $0.isEmpty ? nil : $0 } }
+    /// The layout shows only the year of a date, so any day well inside the year will do.
+    private static func made(_ year: Int?) -> Date? { year.flatMap { CategorySorting.date("\($0)-07-01") } }
+    /// "science-and-nature" and "category:drama" are how BBC and U name what the others call "Drama".
+    static func genre(_ categories: [String]) -> String? {
+        let name = categories.first { $0.hasPrefix("category:") }?.dropFirst(9).description ?? categories.first { $0 != "audio-described" }
+        guard let text = name?.replacingOccurrences(of: "-", with: " "), let first = text.first else { return nil }
+        return first.uppercased() + text.dropFirst()
     }
 }

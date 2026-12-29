@@ -9,7 +9,7 @@ import SwiftUI
 
 private struct ShelfArrow: Hashable { let part: ShelfPart; let step: Int }
 
-/// Settings › Apple TV.
+/// Settings › ATV Top Shelf.
 struct ShelfSettings: View {
     @ObservedObject private var store = ShelfStore.shared
     @ObservedObject private var networks = NetworkSettings.shared
@@ -34,6 +34,11 @@ struct ShelfSettings: View {
         }
     }
     @ViewBuilder private var choices: some View {
+        SettingLink("Style", value: store.choices.style.title) {
+            SettingChoices(title: "Style", note: "Full screen shows one programme at a time, with its description. The others are rows of cards.",
+                           choices: ShelfStyle.allCases.map { (value: $0, title: $0.title) }, chosen: store.choices.style) { store.choices.style = $0 }
+        }
+        SettingSwitch(title: "Episode and time left", on: store.choices.labels) { store.choices.labels = $0 }
         SettingHeading("Groups, in this order")
         ForEach(store.choices.order, id: \.self) { part in row(part) }
         if store.choices.off.count == ShelfPart.allCases.count - 1 { SettingNote("At least one of these has to stay on.") }

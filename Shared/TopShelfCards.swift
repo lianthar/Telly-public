@@ -2,6 +2,9 @@
 // How the rows share the space is adapted from NuvioTVOS (GPL-3.0), December 2026; see NOTICE.md.
 import Foundation
 
+/// The shape of a card's picture: a 2:3 poster, a 16:9 card, or the whole screen.
+enum ShelfShape: String, Codable { case poster, wide, screen }
+
 /// One programme card on the Apple TV home screen. The app writes these when it is left, and the Top Shelf extension,
 /// which can't see the app's own data, reads them.
 struct ShelfEntry: Codable, Equatable {
@@ -9,13 +12,24 @@ struct ShelfEntry: Codable, Equatable {
     let title: String
     /// The heading it goes under: "Continue Watching", "Saved" or "Featured".
     let row: String
-    let image: URL
-    /// The finished poster's file name in `TellyShared.posterFolder`. Until there is one, `image` stands in.
+    var image: URL
+    /// Nil is a poster. The first card's shape decides the layout, so the extension needs no settings of its own.
+    var shape: ShelfShape? = nil
+    /// The finished picture's file name in `TellyShared.posterFolder`. Until there is one, `image` stands in.
     var poster: String? = nil
     /// How much of the episode has been watched, 0 to 1.
     var progress: Double? = nil
     /// Carries on with the programme. Otherwise the card opens the programme's page.
     var resumes = false
+    /// The episode and how much of it is left: "S2 · E5 · 49m left". Drawn on the picture, or in words when full screen.
+    var label: String? = nil
+    // Only the full-screen layout has room for these.
+    var summary: String? = nil
+    var genre: String? = nil
+    var minutes: Int? = nil
+    var date: Date? = nil
+    var uhd: Bool? = nil
+    var hdr: Bool? = nil
     var link: URL? { (resumes ? ShelfLink.resume(id) : .show(id)).url }
 
     /// Every row gets its turn, so a long Continue Watching can't crowd out the others; a programme on two rows
@@ -28,6 +42,17 @@ struct ShelfEntry: Codable, Equatable {
             for index in rows.indices where left > 0 && taken[index] < rows[index].count { taken[index] += 1; left -= 1 }
         }
         return rows.indices.flatMap { Array(rows[$0].prefix(taken[$0])) }
+    }
+    /// The cards under their headings. A large card before posters has the heading to itself, and the rest of its row
+    /// follows without one: cards of two shapes don't sit well under the same heading.
+    static func sections(_ entries: [ShelfEntry]) -> [(title: String?, entries: [ShelfEntry])] {
+        var sections = [(title: String?, entries: [ShelfEntry])]()
+        for entry in entries {
+            if let last = sections.last?.entries.last, last.row == entry.row {
+                if last.shape == entry.shape { sections[sections.count - 1].entries.append(entry) } else { sections.append((nil, [entry])) }
+            } else { sections.append((entry.row, [entry])) }
+        }
+        return sections
     }
 }
 
@@ -53,13 +78,15 @@ enum ShelfLink: Equatable {
     }
 }
 
-/// A poster made for the home screen, and where its picture came from.
+/// A picture made for the home screen, and where it came from.
 struct ShelfPosterFile: Codable {
     let file: String
     let source: URL
     /// Artwork made as a poster, not a cut of a wide picture. Those are looked for again sooner.
     let proper: Bool
     let checked: Date
+    /// What is written on it.
+    var label: String? = nil
 }
 
 extension TellyShared {
@@ -71,7 +98,7 @@ extension TellyShared {
         return url
     }
     private static let postersKey = "shelfPosters-v1"
-    /// The finished posters, by programme.
+    /// The finished pictures, by `ShelfPoster.Card.key`.
     static var shelfPosters: [String: ShelfPosterFile] {
         get { defaults?.data(forKey: postersKey).flatMap { try? JSONDecoder().decode([String: ShelfPosterFile].self, from: $0) } ?? [:] }
         set { defaults?.set(try? JSONEncoder().encode(newValue), forKey: postersKey) }
