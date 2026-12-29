@@ -181,7 +181,7 @@ struct HomeView: View {
         #endif
         .onChange(of: phase) { _, value in
             if value == .active { Task { await catalogue.refreshHome() } }
-            else { TopShelfFeed.publish(records: history.records, saved: library.saved, kids: profiles.kidsMode) }
+            else { TopShelfFeed.leave(records: history.records, saved: library.saved, kids: profiles.kidsMode) }
         }
     }
     private func openFromShelf(_ link: ShelfLink) {

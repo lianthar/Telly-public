@@ -21,6 +21,6 @@ BBC episodes show their television broadcast date, read from the BBC's public pr
 
 The day and time of a programme's next episode comes from the TV guide on Freeview's website (https://www.freeview.co.uk/tv-guide), an unofficial source that may change, with TVmaze and Channel 4's own date where the guide has nothing.
 
-The following parts were adapted from NuvioTVOS and changed for Telly in December 2026. The way the Top Shelf's rows share the space, and finding the App Group in a re-signed app's provisioning profile are adapted from NuvioTVOS (https://github.com/bobsupra/NuvioTVOS), distributed under GPL-3.0.
+The following parts were adapted from NuvioTVOS and changed for Telly in December 2026. The way the Top Shelf's rows share the space, its styles (posters, a big card before posters, wide cards and full screen), the full-screen layout, the label with the episode and time left, and finding the App Group in a re-signed app's provisioning profile are adapted from NuvioTVOS (https://github.com/bobsupra/NuvioTVOS), distributed under GPL-3.0.
 
 The programme page's large episode cards and series buttons, and the way its episode row is scrolled to an episode, are adapted from NuvioTVOS (https://github.com/bobsupra/NuvioTVOS, its tvOS details screen), distributed under GPL-3.0. No NuvioTVOS artwork or branding is included. The date labels and card layouts also follow design ideas from NuvioTV (https://github.com/NuvioMedia/NuvioTV), without its code.

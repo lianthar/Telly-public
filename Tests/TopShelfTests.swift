@@ -52,6 +52,44 @@ import Foundation
         choices.move(.saved, by: 1); choices.save(defaults)
         check(ShelfChoices.load(defaults) == choices, "The choices are kept")
 
+        // Saved before there were styles and labels.
+        let earlier = Data(#"{"order":["saved","watching","featured"],"off":["featured"],"excluded":["itv"],"limit":10}"#.utf8)
+        let kept = try! JSONDecoder().decode(ShelfChoices.self, from: earlier)
+        check(kept.order == [.saved, .watching, .featured] && kept.off == [.featured] && kept.excluded == ["itv"] && kept.limit == 10, "An update keeps the choices already made")
+        check(kept.style == .posters && kept.labels, "And starts with labelled posters")
+
+        func label(_ subtitle: String, series: String = "Series 15", completed: Bool = false, left: Double = 49, film: Bool = false) -> String? {
+            let programme = Programme(id: "e", title: "Episode", summary: "", image: art, version: "", guidance: nil)
+            let watched = CatalogueEpisode(programme: programme, subtitle: subtitle, duration: "", sliceID: "s", seriesTitle: series)
+            var parent = show("b"); parent.singleEpisode = film; parent.productionYear = film ? 2026 : nil
+            return ShelfLabel.text(WatchRecord(id: "b", episode: watched, show: parent, nextEpisode: completed ? watched : nil, position: 7200 - left * 60, duration: 7200, completed: completed, updatedAt: Date()))
+        }
+        check(label("Series 15: Episode 3") == "S15 · E3 · 49m left", "Series, episode and time left")
+        check(label("Series 2: 5. The Story", series: "Episodes", left: 72) == "S2 · E5 · 1h 12m left", "The series can be in the episode's name")
+        check(label("Series 6: Episode 4", series: "Series 6", completed: true) == "S6 · E4 · Up next", "An episode not started is up next")
+        check(label("Episode 4", series: "Episodes", left: 60) == "E4 · 1h left", "A programme without series")
+        check(label("25/12/2026 (Part 2)", series: "2026") == "25 Dec · 49m left" && label("Fri, 25 Dec 2026", series: "Series 4") == "25 Dec · 49m left", "A daily programme gives its date")
+        check(label("A Name That Goes On", series: "Episodes") == "49m left", "A name alone doesn't fit")
+        check(label("A Film", series: "Episodes", left: 110, film: true) == "2026 · 1h 50m left", "A film gives its year")
+
+        var styled = ShelfChoices()
+        func layout(_ style: ShelfStyle) -> [(entry: ShelfEntry, card: ShelfPoster.Card)] {
+            styled.style = style
+            return TopShelfFeed.chosen(records: [record("b1"), record("b2")], saved: [show("b3")], kids: true, choices: styled)
+        }
+        let posters = layout(.posters), big = layout(.big), wide = layout(.wide), full = layout(.full)
+        check(posters.allSatisfy { $0.entry.shape == nil && $0.entry.summary == nil } && posters[0].card.label == "S1 · E1 · 20m left" && posters[2].card.label == nil, "Posters are labelled only in Continue Watching")
+        let headed = ShelfEntry.sections(big.map { $0.entry })
+        check(big.map { $0.card.shape } == [.wide, .poster, .poster] && headed.map { $0.title } == ["Continue Watching", nil, "Saved"], "One big card, then posters")
+        check(wide.allSatisfy { $0.entry.shape == .wide && $0.entry.image.absoluteString.contains("/1920x1080/") } && ShelfEntry.sections(wide.map { $0.entry }).count == 2, "Wide cards keep their headings")
+        check(full[0].entry.shape == .screen && full[0].entry.summary == "What happens" && full[0].entry.genre == "Drama and soaps" && full[0].entry.minutes == 60, "Full screen has the details")
+        check(full[0].entry.label == "S1 · E1 · 20m left" && full[0].card.label == nil, "Its label is written by the system, not drawn")
+        check(Set([posters, big, full].map { $0[0].card.key }).count == 3, "Each shape has a picture of its own")
+        styled.labels = false
+        check(layout(.posters).allSatisfy { $0.card.label == nil } && layout(.full).allSatisfy { $0.entry.label == nil }, "Labels can be turned off")
+        let stored = try! JSONDecoder().decode([ShelfEntry].self, from: JSONEncoder().encode(full.map { $0.entry }))
+        check(stored == full.map { $0.entry }, "The extension reads what the app wrote")
+
         let itvArt = URL(string: "https://ovp.itv.com/v2/images/programme/x/itv_hub/a/16x9?treatment=title&w=640&h=360&q=80")!
         check(ArtworkSize.screen(itvArt).absoluteString.hasSuffix("?treatment=&w=1920&h=1080&q=80"), "ITV's full-screen artwork has no title drawn on it")
         check(ArtworkSize.card(itvArt).absoluteString.hasSuffix("?treatment=title&w=960&h=540&q=80"), "ITV's card keeps its title")
