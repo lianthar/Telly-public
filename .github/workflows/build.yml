@@ -1,11 +1,10 @@
 # Compiles Telly on a GitHub-hosted Mac, so no local Mac is needed.
+# Runs only when started by hand: Actions > Build > Run workflow.
 # Download the result from the run's "Artifacts" section. The IPA is UNSIGNED:
 # it must be signed with your own Apple ID before an Apple TV will accept it.
 name: Build
 
 on:
-  push:
-    paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
     inputs:
       ref:
@@ -15,7 +14,7 @@ on:
 permissions:
   contents: read
 
-# A newer push to the same branch cancels the build it replaces.
+# A newer run for the same branch cancels the build it replaces.
 concurrency:
   group: build-${{ inputs.ref || github.ref }}
   cancel-in-progress: true

@@ -1,8 +1,9 @@
 # Telly fork
 
 Fork of `usefulappmaker/Telly-public` (remote `upstream`). `origin` is
-`lianthar/Telly-public`. There is no local Mac: all compiling and Swift tests
-run in GitHub Actions (`.github/workflows/build.yml`).
+`lianthar/Telly-public`. There is no local Mac: compiling and Swift
+tests run on a temporary cloud Mac. GitHub Actions
+(`.github/workflows/build.yml`) can do the same, but only when started by hand.
 
 ## Branches
 
