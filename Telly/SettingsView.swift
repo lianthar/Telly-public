@@ -248,7 +248,7 @@ private struct AboutTelly: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             SettingHeading("About")
-            Text("Telly \(info("CFBundleShortVersionString"))").font(.system(size: 29, weight: .medium))
+            Text("Telly \(info("CFBundleShortVersionString")), fork version \(info("TellyForkVersion"))").font(.system(size: 29, weight: .medium))
             SettingNote("Independent TV player, not connected with the BBC, ITV, Channel 4, Channel 5 or U.")
             SettingNote("Some programme years and first-shown dates come from TVmaze (tvmaze.com), licensed CC BY-SA 4.0.")
         }

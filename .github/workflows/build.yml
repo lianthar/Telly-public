@@ -1,0 +1,78 @@
+# Compiles Telly on a GitHub-hosted Mac, so no local Mac is needed.
+# Download the result from the run's "Artifacts" section. The IPA is UNSIGNED:
+# it must be signed with your own Apple ID before an Apple TV will accept it.
+name: Build
+
+on:
+  push:
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch to build (feature branches have no workflow of their own)
+        required: false
+
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the build it replaces.
+concurrency:
+  group: build-${{ inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    name: Unsigned IPA
+    # The Apple-silicon pool (macos-26) can have no free machine for over 15 minutes, which
+    # fails the job. Intel Macs start at once and build the same arm64 Apple TV app.
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Show toolchain
+        run: xcodebuild -version && xcrun --sdk appletvos --show-sdk-version
+      - name: Build for Apple TV
+        run: |
+          xcodebuild -project Telly.xcodeproj -scheme Telly -configuration Release \
+            -sdk appletvos -destination 'generic/platform=tvOS' \
+            -derivedDataPath build/device CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' DEVELOPMENT_TEAM='' \
+            DEBUG_INFORMATION_FORMAT=dwarf build
+      - name: Package and check IPA
+        run: |
+          app=build/device/Build/Products/Release-appletvos/Telly.app
+          python3 scripts/make-unsigned-ipa.py "$app"
+          # Name the fork's own builds apart from the original's. Feature branches have no fork version.
+          if fork=$(plutil -extract TellyForkVersion raw "$app/Info.plist"); then
+            for ipa in dist/*-public-unsigned.ipa; do mv "$ipa" "${ipa%-public-unsigned.ipa}-fork-$fork-unsigned.ipa"; done
+          fi
+          ls -l dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Telly-unsigned-ipa
+          path: dist/*.ipa
+          if-no-files-found: error
+
+  tests:
+    name: Offline tests
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      # Runs every suite even after a failure, so one run shows all the breakage.
+      - name: Run test suites
+        run: |
+          failed=()
+          for suite in Tests/run-*.sh; do
+            echo "::group::$suite"
+            bash "$suite" || failed+=("$suite")
+            echo "::endgroup::"
+          done
+          if (( ${#failed[@]} )); then
+            printf '::error::Failed: %s\n' "${failed[@]}"
+            exit 1
+          fi
